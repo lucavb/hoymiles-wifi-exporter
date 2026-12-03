@@ -10,9 +10,9 @@ If you are an AI coding agent working in this repo, optimize for:
 ## Project layout
 
 - `main.py`: application entrypoint — HTTP server, signal handling, scrape loop
-- `collector.py`: scrape orchestration — one DTU poll per cycle, plus the staleness policy
+- `collector.py`: scrape orchestration — one DTU poll per cycle and response validation
 - `snapshot.py`: pure interpretation — one protobuf response → a frozen `DtuSnapshot` of readings (all scaling lives here)
-- `metrics.py`: Prometheus renderer — publishes a snapshot to gauges, resets instant metrics on staleness
+- `metrics.py`: thread-safe atomic Prometheus snapshot collector with monotonic expiry
 - `config.py`: environment variables and logging setup
 - `telemetry.py`: opt-in OpenTelemetry tracing setup + trace-aware log formatter (spans themselves live in `collector.py`)
 - `version.py`: dynamic version resolution
@@ -31,7 +31,8 @@ If you are an AI coding agent working in this repo, optimize for:
 - **Optional env vars**:
   - `METRICS_PORT` (default: `9099`)
   - `SCRAPE_INTERVAL` seconds (default: `35`; do not go below ~32s as it can impact cloud/app connectivity per upstream notes)
-  - `STALE_AFTER_FAILURES` (default: `3`): consecutive failed scrapes after which instant metrics are reset once
+  - `METRICS_MAX_AGE_SECONDS` (default: max of `150` and `3 * SCRAPE_INTERVAL + 45`, about two failed polls): age after which cached measurements are omitted, including when the poller stalls
+  - `STALE_AFTER_FAILURES`: removed; its presence causes a configuration error; migrate to `METRICS_MAX_AGE_SECONDS`
   - `DEBUG` (`true`/`1` enables debug logs)
   - `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`: opt-in OTLP/HTTP tracing. Unset = no provider is built and nothing is exported (do not add a default endpoint). `OTEL_SDK_DISABLED=true` force-disables.
 
@@ -43,7 +44,7 @@ Metrics are exposed via `prometheus_client.start_http_server(METRICS_PORT)`.
 - If you must change a metric, prefer:
   - adding a *new* metric instead of renaming
   - keeping old metrics for backward compatibility when feasible
-- Known history: `hoymiles_grid_energy_total_wh` / `hoymiles_grid_energy_daily_wh` were removed (no source field exists in the DTU response) and `hoymiles_inverter_operating_status` now carries the inverter's link status.
+- Known history: `hoymiles_grid_energy_total_wh` / `hoymiles_grid_energy_daily_wh` were removed (no source field exists in the DTU response) and `hoymiles_inverter_operating_status` now carries the inverter's link status. `hoymiles_dtu_data_age_seconds` was removed (the DTU timestamp has unverified semantics); `hoymiles_inverter_operating_status` is a deprecated alias of `hoymiles_inverter_link_status_raw`; `hoymiles_dtu_last_success_timestamp_seconds` and `hoymiles_dtu_timestamp_raw` were added.
 
 ## Development environment
 

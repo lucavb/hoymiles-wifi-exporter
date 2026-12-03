@@ -4,14 +4,15 @@ from hoymiles_wifi.dtu import DTU
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
-from config import STALE_AFTER_FAILURES
-from metrics import dtu_up, publish, reset_instant
+from metrics import publish, snapshot_collector
 from snapshot import snapshot_from_response
 
 logger = logging.getLogger(__name__)
 tracer = trace.get_tracer(__name__)
 
-_consecutive_failures = 0
+
+class CollectionError(Exception):
+    """An expected failure to obtain a usable DTU response."""
 
 
 async def collect_metrics(dtu: DTU, dtu_host: str) -> None:
@@ -20,8 +21,6 @@ async def collect_metrics(dtu: DTU, dtu_host: str) -> None:
 
 
 async def _collect(dtu: DTU, dtu_host: str, span: trace.Span) -> None:
-    global _consecutive_failures
-
     try:
         with tracer.start_as_current_span(
             "dtu.fetch",
@@ -29,48 +28,16 @@ async def _collect(dtu: DTU, dtu_host: str, span: trace.Span) -> None:
             attributes={"peer.service": "hoymiles-dtu", "server.address": dtu_host},
         ):
             response = await dtu.async_get_real_data_new()
-    except Exception as e:
-        span.record_exception(e)
-        span.set_status(Status(StatusCode.ERROR, "DTU communication error"))
-        _consecutive_failures += 1
-        logger.exception(
-            "DTU communication error (failure %d/%d): %s",
-            _consecutive_failures,
-            STALE_AFTER_FAILURES,
-            e,
-        )
-        dtu_up.set(0)
-        if STALE_AFTER_FAILURES > 0 and _consecutive_failures == STALE_AFTER_FAILURES:
-            logger.info("Resetting instant metrics after %d failures", _consecutive_failures)
-            try:
-                reset_instant()
-            except Exception as reset_error:
-                logger.error("Failed to reset instant metrics: %s", reset_error)
-        return
-
-    if response is None:
-        span.set_status(Status(StatusCode.ERROR, "no response from DTU"))
-        _consecutive_failures += 1
-        logger.warning(
-            "No response from DTU (failure %d/%d)",
-            _consecutive_failures,
-            STALE_AFTER_FAILURES,
-        )
-        dtu_up.set(0)
-        if STALE_AFTER_FAILURES > 0 and _consecutive_failures == STALE_AFTER_FAILURES:
-            logger.info("Resetting instant metrics after %d failures", _consecutive_failures)
-            try:
-                reset_instant()
-            except Exception as reset_error:
-                logger.error("Failed to reset instant metrics: %s", reset_error)
-        return
-
-    _consecutive_failures = 0
-    dtu_up.set(1)
-
-    try:
+        if response is None:
+            raise CollectionError("DTU returned no response")
+        if any(not entry.ListFields() for entry in (*response.pv_data, *response.sgs_data)):
+            raise CollectionError("DTU returned an empty measurement entry")
         with tracer.start_as_current_span("snapshot.publish") as publish_span:
             snapshot = snapshot_from_response(response)
+            if not snapshot.inverters and not snapshot.ports:
+                raise CollectionError("DTU returned no inverter or port readings")
+            if len({port.port for port in snapshot.ports}) != len(snapshot.ports):
+                raise CollectionError("DTU returned duplicate port labels")
             publish(snapshot, dtu_host)
             publish_span.set_attributes(
                 {
@@ -78,12 +45,21 @@ async def _collect(dtu: DTU, dtu_host: str, span: trace.Span) -> None:
                     "dtu.ports": len(snapshot.ports),
                 }
             )
-        logger.info(
-            "Collected metrics: %d port(s) from %d inverter(s)",
-            len(snapshot.ports),
-            len(snapshot.inverters),
-        )
-    except Exception as e:
-        span.record_exception(e)
-        span.set_status(Status(StatusCode.ERROR, "error processing metrics data"))
-        logger.exception("Error processing metrics data")
+    except CollectionError as error:
+        span.record_exception(error)
+        span.set_status(Status(StatusCode.ERROR, str(error)))
+        snapshot_collector.set_failure()
+        logger.warning("DTU collection failed: %s", error)
+        return
+    except Exception as error:
+        span.record_exception(error)
+        span.set_status(Status(StatusCode.ERROR, "DTU collection failed unexpectedly"))
+        snapshot_collector.set_failure()
+        logger.exception("DTU collection failed unexpectedly")
+        return
+
+    logger.info(
+        "Collected metrics: %d port(s) from %d inverter(s)",
+        len(snapshot.ports),
+        len(snapshot.inverters),
+    )

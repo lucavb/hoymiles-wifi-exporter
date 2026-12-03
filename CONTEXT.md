@@ -25,7 +25,7 @@ The DC-side measurements of one port: power, voltage, current, and the total and
 _Avoid_: pv_data, panel data
 
 **Link status**:
-Whether an inverter is connected to the DTU. Published as the inverter's operating status.
+The raw link status code reported for an inverter. Its value meanings are not verified. Exported as `hoymiles_inverter_link_status_raw` and the deprecated alias `hoymiles_inverter_operating_status`.
 _Avoid_: operating status (that is the metric's name, not the domain fact)
 
 **Snapshot**:
@@ -33,19 +33,19 @@ All readings taken from one DTU response, frozen. The unit of work between fetch
 _Avoid_: response, sample, payload
 
 **Scrape**:
-One poll cycle of the DTU, at a fixed interval.
-_Avoid_: poll, request, cycle
+One poll cycle of the DTU, at a fixed interval. Not a Prometheus HTTP scrape: those only read the latest snapshot and never poll the DTU.
+_Avoid_: request, cycle
 
 ## Metric classes
 
 **Instant metric**:
-A reading that is only true right now (power, voltage, current, temperature). Reset to zero when the DTU goes stale, so a gap never reads as a real zero.
+A reading from the latest validated snapshot (power, voltage, current, temperature). Absent after its snapshot expires; a real zero remains a zero.
 _Avoid_: live metric
 
 **Cumulative metric**:
-A reading that accumulates over time (energy total, daily energy). Never reset by staleness.
+A device-reported energy gauge. Retained unchanged through failed collections only while its snapshot is fresh; absent after expiry or when the port disappears. Never synthesized as zero by expiry.
 _Avoid_: counter metric
 
 **Staleness threshold**:
-The number of consecutive failed scrapes after which instant metrics reset, once.
+The elapsed monotonic time since the last successful validated collection after which its readings are absent. This is not a measure of the age of the actual device measurements.
 _Avoid_: failure limit, failure count

@@ -4,7 +4,7 @@ import pytest
 from hoymiles_wifi.protobuf import RealDataNew_pb2
 from prometheus_client import REGISTRY, generate_latest
 
-from metrics import publish, reset_instant
+from metrics import publish
 from snapshot import snapshot_from_response
 
 
@@ -66,32 +66,6 @@ def test_publish_exposes_pv_and_grid_lines(snapshot) -> None:
     assert b"DTUSN123" in info_lines[0]
     assert b"dtu_sw_version" in info_lines[0]
     assert b"1056" in info_lines[0]
-
-
-def test_reset_instant_zeroes_instant_gauges_only(snapshot) -> None:
-    publish(snapshot, "testhost")
-    reset_instant()
-
-    output = generate_latest(REGISTRY)
-
-    assert b'hoymiles_pv_power_watts{port="42_1"} 0.0' in output
-    assert b'hoymiles_pv_voltage_volts{port="42_1"} 0.0' in output
-    assert b'hoymiles_pv_current_amps{port="42_1"} 0.0' in output
-    assert b'hoymiles_pv_energy_total_wh{port="42_1"} 12345.0' in output
-    assert b'hoymiles_pv_energy_daily_wh{port="42_1"} 678.0' in output
-
-
-def test_dtu_data_age_uses_clock(monkeypatch) -> None:
-    fixed_now = 1_000_000.0
-    monkeypatch.setattr("metrics.time.time", lambda: fixed_now)
-    response = _make_response()
-    response.timestamp = int(fixed_now - 10)
-    snapshot = snapshot_from_response(response)
-
-    publish(snapshot, "testhost")
-
-    output = generate_latest(REGISTRY)
-    assert b"hoymiles_dtu_data_age_seconds 10.0" in output
 
 
 def test_operating_status_carries_link_status(snapshot) -> None:

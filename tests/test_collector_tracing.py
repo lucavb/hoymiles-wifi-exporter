@@ -29,7 +29,6 @@ def _dtu(response=None, error: Exception | None = None) -> DTU:
 @pytest.fixture(autouse=True)
 def reset():
     _exporter.clear()
-    collector._consecutive_failures = 0
 
 
 def _spans():
@@ -68,4 +67,13 @@ def test_failed_fetch_marks_scrape_as_error():
     spans = _spans()
     assert spans["scrape"].status.status_code is StatusCode.ERROR
     assert "snapshot.publish" not in spans
+    assert [e.name for e in spans["scrape"].events] == ["exception"]
+
+
+def test_unusable_response_marks_scrape_as_error_without_publishing():
+    asyncio.run(collector.collect_metrics(_dtu(None), "10.0.0.1"))
+
+    spans = _spans()
+    assert set(spans) == {"scrape", "dtu.fetch"}
+    assert spans["scrape"].status.status_code is StatusCode.ERROR
     assert [e.name for e in spans["scrape"].events] == ["exception"]
