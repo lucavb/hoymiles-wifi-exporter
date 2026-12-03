@@ -9,6 +9,7 @@ from prometheus_client import start_http_server
 
 from collector import collect_metrics
 from config import METRICS_PORT, SCRAPE_INTERVAL, get_dtu_host, setup_logging
+from telemetry import setup_tracing
 from version import get_version
 
 setup_logging()
@@ -34,7 +35,10 @@ def main() -> None:
         logger.error("DTU_HOST environment variable is required")
         sys.exit(1)
 
-    logger.info("Starting Hoymiles WiFi Exporter v%s", get_version())
+    version = get_version()
+    shutdown_tracing = setup_tracing(version)
+
+    logger.info("Starting Hoymiles WiFi Exporter v%s", version)
     logger.info("DTU Host: %s", dtu_host)
     logger.info("Metrics Port: %d", METRICS_PORT)
     logger.info("Scrape Interval: %ds", SCRAPE_INTERVAL)
@@ -56,6 +60,7 @@ def main() -> None:
         loop.run_until_complete(main_loop(dtu_host))
     finally:
         loop.close()
+        shutdown_tracing()
         logger.info("Shutdown complete")
 
 

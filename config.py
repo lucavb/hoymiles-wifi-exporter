@@ -1,15 +1,18 @@
 import logging
 import os
 
+from telemetry import TraceFormatter
+
 
 def setup_logging() -> logging.Logger:
     log_level = (
         logging.DEBUG if os.environ.get("DEBUG", "").lower() in ("1", "true") else logging.INFO
     )
-    logging.basicConfig(
-        level=log_level,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        TraceFormatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s"),
     )
+    logging.basicConfig(level=log_level, handlers=[handler])
     return logging.getLogger(__name__)
 
 

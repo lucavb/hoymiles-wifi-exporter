@@ -44,6 +44,48 @@ services:
 | `STALE_AFTER_FAILURES` | `3` | Reset power metrics to 0 after N consecutive failures (0 = disable) |
 | `DEBUG` | `false` | Enable debug logging |
 
+### OpenTelemetry tracing (opt-in)
+
+Tracing is **off by default** and nothing is exported unless you opt in. It activates only when an
+OTLP endpoint is set via the standard variables:
+
+| Variable | Description |
+|----------|-------------|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP base URL, e.g. `http://127.0.0.1:4318` (`/v1/traces` is appended). Enables tracing. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Traces-specific endpoint (used as-is). Also enables tracing. |
+| `OTEL_SDK_DISABLED` | `true` force-disables tracing regardless of any endpoint. |
+
+Other standard variables (`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TIMEOUT`,
+`OTEL_EXPORTER_OTLP_COMPRESSION`, `OTEL_SERVICE_NAME` (default `hoymiles-wifi-exporter`),
+`OTEL_RESOURCE_ATTRIBUTES`) are honored by the SDK.
+
+Only OTLP over HTTP (`http/protobuf`) is supported — point it at Tempo's (or Grafana Alloy's /
+an OpenTelemetry Collector's) OTLP/HTTP port **4318**, not the gRPC port 4317. A different
+`OTEL_EXPORTER_OTLP_PROTOCOL` is ignored with a warning. Tempo's OTLP receiver must have the `http`
+protocol enabled:
+
+```yaml
+# tempo.yaml
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+```
+
+```yaml
+# docker-compose
+    environment:
+      - DTU_HOST=192.168.1.100
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318
+```
+
+Each scrape produces a `scrape` span (attribute `dtu.host`, status `ERROR` when the DTU fails to
+answer or processing fails) with child spans `dtu.fetch` (a client span carrying `server.address` and `peer.service=hoymiles-dtu`, so Tempo's service graph shows the DTU as a dependency) and `snapshot.publish` (`dtu.inverters`,
+`dtu.ports`). While a span is active, log lines gain `trace_id=… span_id=…` for Loki/Tempo
+correlation. Failed scrapes also carry the exception as a span event. Example TraceQL: `{ resource.service.name = "hoymiles-wifi-exporter" && status = error }`.
+
 ## Metrics
 
 ### PV (Solar Panel) Metrics

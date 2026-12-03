@@ -14,6 +14,7 @@ If you are an AI coding agent working in this repo, optimize for:
 - `snapshot.py`: pure interpretation — one protobuf response → a frozen `DtuSnapshot` of readings (all scaling lives here)
 - `metrics.py`: Prometheus renderer — publishes a snapshot to gauges, resets instant metrics on staleness
 - `config.py`: environment variables and logging setup
+- `telemetry.py`: opt-in OpenTelemetry tracing setup + trace-aware log formatter (spans themselves live in `collector.py`)
 - `version.py`: dynamic version resolution
 - `CONTEXT.md`: domain glossary (DTU, inverter, port, grid/PV reading, snapshot, staleness threshold) — read before naming anything
 - `docs/adr/`: accepted architectural decisions — do not re-litigate them
@@ -32,6 +33,7 @@ If you are an AI coding agent working in this repo, optimize for:
   - `SCRAPE_INTERVAL` seconds (default: `35`; do not go below ~32s as it can impact cloud/app connectivity per upstream notes)
   - `STALE_AFTER_FAILURES` (default: `3`): consecutive failed scrapes after which instant metrics are reset once
   - `DEBUG` (`true`/`1` enables debug logs)
+  - `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`: opt-in OTLP/HTTP tracing. Unset = no provider is built and nothing is exported (do not add a default endpoint). `OTEL_SDK_DISABLED=true` force-disables.
 
 Metrics are exposed via `prometheus_client.start_http_server(METRICS_PORT)`.
 
