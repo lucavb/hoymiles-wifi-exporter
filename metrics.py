@@ -1,150 +1,127 @@
-"""Prometheus renderer for DTU snapshots.
-
-Owns the module-level metric objects; interpretation of the wire format
-lives in snapshot.py, this module only publishes.
-"""
+"""Atomically expose the latest DTU snapshot without polling during scrapes."""
 
 import logging
+import threading
 import time
 
-from prometheus_client import Gauge, Info
+from prometheus_client import REGISTRY
+from prometheus_client.core import GaugeMetricFamily, InfoMetricFamily
 
+from config import METRICS_MAX_AGE_SECONDS
 from snapshot import DtuSnapshot
 
 logger = logging.getLogger(__name__)
 
-inverter_info = Info("hoymiles_inverter", "Inverter information")
-
-pv_power = Gauge(
-    "hoymiles_pv_power_watts",
-    "PV power in watts",
-    ["port"],
+_PORT_METRICS = (
+    ("hoymiles_pv_power_watts", "PV power in watts", "power_watts"),
+    ("hoymiles_pv_voltage_volts", "PV voltage in volts", "voltage_volts"),
+    ("hoymiles_pv_current_amps", "PV current in amps", "current_amps"),
+    ("hoymiles_pv_energy_total_wh", "Total PV energy in watt-hours", "energy_total_wh"),
+    ("hoymiles_pv_energy_daily_wh", "Daily PV energy in watt-hours", "energy_daily_wh"),
 )
-pv_voltage = Gauge(
-    "hoymiles_pv_voltage_volts",
-    "PV voltage in volts",
-    ["port"],
-)
-pv_current = Gauge(
-    "hoymiles_pv_current_amps",
-    "PV current in amps",
-    ["port"],
-)
-pv_energy_total = Gauge(
-    "hoymiles_pv_energy_total_wh",
-    "Total PV energy in watt-hours",
-    ["port"],
-)
-pv_energy_daily = Gauge(
-    "hoymiles_pv_energy_daily_wh",
-    "Daily PV energy in watt-hours",
-    ["port"],
-)
-
-grid_voltage = Gauge(
-    "hoymiles_grid_voltage_volts",
-    "Grid voltage in volts",
-    ["inverter"],
-)
-grid_frequency = Gauge(
-    "hoymiles_grid_frequency_hz",
-    "Grid frequency in Hz",
-    ["inverter"],
-)
-grid_power = Gauge(
-    "hoymiles_grid_power_watts",
-    "Grid power in watts",
-    ["inverter"],
-)
-grid_reactive_power = Gauge(
-    "hoymiles_grid_reactive_power_var",
-    "Grid reactive power in var",
-    ["inverter"],
-)
-grid_current = Gauge(
-    "hoymiles_grid_current_amps",
-    "Grid current in amps",
-    ["inverter"],
+_GRID_METRICS = (
+    ("hoymiles_grid_voltage_volts", "Grid voltage in volts", "voltage_volts"),
+    ("hoymiles_grid_frequency_hz", "Grid frequency in Hz", "frequency_hz"),
+    ("hoymiles_grid_power_watts", "Grid power in watts", "power_watts"),
+    ("hoymiles_grid_reactive_power_var", "Grid reactive power in var", "reactive_power_var"),
+    ("hoymiles_grid_current_amps", "Grid current in amps", "current_amps"),
+    ("hoymiles_inverter_power_factor", "Inverter power factor", "power_factor"),
+    (
+        "hoymiles_inverter_temperature_celsius",
+        "Inverter temperature in celsius",
+        "temperature_celsius",
+    ),
+    (
+        "hoymiles_inverter_operating_status",
+        "Deprecated alias for raw inverter link status",
+        "link_status",
+    ),
+    ("hoymiles_inverter_link_status_raw", "Raw inverter link status code", "link_status"),
 )
 
-inverter_power_factor = Gauge(
-    "hoymiles_inverter_power_factor",
-    "Inverter power factor",
-    ["inverter"],
-)
-inverter_temperature = Gauge(
-    "hoymiles_inverter_temperature_celsius",
-    "Inverter temperature in celsius",
-    ["inverter"],
-)
-inverter_operating_status = Gauge(
-    "hoymiles_inverter_operating_status",
-    "Inverter operating status",
-    ["inverter"],
-)
 
-dtu_data_age = Gauge(
-    "hoymiles_dtu_data_age_seconds",
-    "Age of data from DTU in seconds",
-)
-dtu_up = Gauge(
-    "hoymiles_dtu_up",
-    "DTU connection status (1 = up, 0 = down)",
-)
+class SnapshotCollector:
+    def __init__(self, max_age: float = 150) -> None:
+        self._lock = threading.Lock()
+        self._snapshot: DtuSnapshot | None = None
+        self._host = ""
+        self._last_success: float | None = None
+        self._success_monotonic: float | None = None
+        self._up = 0
+        self._stale_logged = False
+        self.max_age = max_age
 
-_known_ports: set[str] = set()
-_known_inverters: set[str] = set()
+    def publish(self, snapshot: DtuSnapshot, host: str) -> None:
+        with self._lock:
+            success = time.time()
+            monotonic = time.monotonic()
+            self._snapshot = snapshot
+            self._host = host
+            self._last_success = success
+            self._success_monotonic = monotonic
+            self._up = 1
+            self._stale_logged = False
+
+    def set_failure(self) -> None:
+        with self._lock:
+            self._up = 0
+
+    def collect(self):
+        with self._lock:
+            snapshot = self._snapshot
+            host = self._host
+            success = self._last_success
+            age_start = self._success_monotonic
+            up = self._up
+            expired = age_start is not None and time.monotonic() - age_start >= self.max_age
+            log_expiry = expired and not self._stale_logged
+            if log_expiry:
+                self._stale_logged = True
+        if log_expiry:
+            logger.info("DTU snapshot stale; suppressing measurements")
+        yield GaugeMetricFamily(
+            "hoymiles_dtu_up",
+            "DTU connection status (1 = up, 0 = down)",
+            value=0 if expired else up,
+        )
+        if success is not None:
+            yield GaugeMetricFamily(
+                "hoymiles_dtu_last_success_timestamp_seconds",
+                "Unix time of last successful collection",
+                value=success,
+            )
+        if snapshot is None or expired:
+            return
+        yield GaugeMetricFamily(
+            "hoymiles_dtu_timestamp_raw",
+            "Uninterpreted DTU timestamp",
+            value=snapshot.dtu.timestamp,
+        )
+        info = InfoMetricFamily("hoymiles_inverter", "Inverter information")
+        info.add_metric(
+            [],
+            {
+                "dtu_serial": snapshot.dtu.serial,
+                "dtu_sw_version": str(snapshot.dtu.firmware_version),
+                "host": host,
+            },
+        )
+        yield info
+        for name, description, attr in _PORT_METRICS:
+            family = GaugeMetricFamily(name, description, labels=["port"])
+            for reading in snapshot.ports:
+                family.add_metric([reading.port], getattr(reading, attr))
+            yield family
+        for name, description, attr in _GRID_METRICS:
+            family = GaugeMetricFamily(name, description, labels=["inverter"])
+            for reading in snapshot.inverters:
+                family.add_metric([reading.inverter], getattr(reading, attr))
+            yield family
+
+
+snapshot_collector = SnapshotCollector(METRICS_MAX_AGE_SECONDS)
+REGISTRY.register(snapshot_collector)
 
 
 def publish(snapshot: DtuSnapshot, dtu_host: str) -> None:
-    inverter_info.info(
-        {
-            "dtu_serial": snapshot.dtu.serial,
-            "dtu_sw_version": str(snapshot.dtu.firmware_version),
-            "host": dtu_host,
-        }
-    )
-
-    logger.debug("Raw DTU timestamp: %s", snapshot.dtu.timestamp)
-
-    if snapshot.dtu.timestamp > 0:
-        dtu_data_age.set(time.time() - snapshot.dtu.timestamp)
-
-    for r in snapshot.inverters:
-        _known_inverters.add(r.inverter)
-        labels = {"inverter": r.inverter}
-        grid_voltage.labels(**labels).set(r.voltage_volts)
-        grid_frequency.labels(**labels).set(r.frequency_hz)
-        grid_power.labels(**labels).set(r.power_watts)
-        grid_reactive_power.labels(**labels).set(r.reactive_power_var)
-        grid_current.labels(**labels).set(r.current_amps)
-        inverter_power_factor.labels(**labels).set(r.power_factor)
-        inverter_temperature.labels(**labels).set(r.temperature_celsius)
-        inverter_operating_status.labels(**labels).set(r.link_status)
-
-    for r in snapshot.ports:
-        _known_ports.add(r.port)
-        labels = {"port": r.port}
-        pv_power.labels(**labels).set(r.power_watts)
-        pv_voltage.labels(**labels).set(r.voltage_volts)
-        pv_current.labels(**labels).set(r.current_amps)
-        pv_energy_total.labels(**labels).set(r.energy_total_wh)
-        pv_energy_daily.labels(**labels).set(r.energy_daily_wh)
-
-
-def reset_instant() -> None:
-    """Reset power/voltage/current metrics to 0 for all known ports and inverters."""
-    for port in _known_ports:
-        pv_power.labels(port=port).set(0)
-        pv_voltage.labels(port=port).set(0)
-        pv_current.labels(port=port).set(0)
-
-    for inverter in _known_inverters:
-        grid_power.labels(inverter=inverter).set(0)
-        grid_voltage.labels(inverter=inverter).set(0)
-        grid_frequency.labels(inverter=inverter).set(0)
-        grid_current.labels(inverter=inverter).set(0)
-        grid_reactive_power.labels(inverter=inverter).set(0)
-        inverter_power_factor.labels(inverter=inverter).set(0)
-        inverter_temperature.labels(inverter=inverter).set(0)
-        inverter_operating_status.labels(inverter=inverter).set(0)
+    snapshot_collector.publish(snapshot, dtu_host)

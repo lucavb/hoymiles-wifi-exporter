@@ -10,9 +10,9 @@ If you are an AI coding agent working in this repo, optimize for:
 ## Project layout
 
 - `main.py`: application entrypoint — HTTP server, signal handling, scrape loop
-- `collector.py`: scrape orchestration — one DTU poll per cycle, plus the staleness policy
+- `collector.py`: scrape orchestration — one DTU poll per cycle and response validation
 - `snapshot.py`: pure interpretation — one protobuf response → a frozen `DtuSnapshot` of readings (all scaling lives here)
-- `metrics.py`: Prometheus renderer — publishes a snapshot to gauges, resets instant metrics on staleness
+- `metrics.py`: thread-safe atomic Prometheus snapshot collector with monotonic expiry
 - `config.py`: environment variables and logging setup
 - `version.py`: dynamic version resolution
 - `CONTEXT.md`: domain glossary (DTU, inverter, port, grid/PV reading, snapshot, staleness threshold) — read before naming anything
@@ -30,7 +30,8 @@ If you are an AI coding agent working in this repo, optimize for:
 - **Optional env vars**:
   - `METRICS_PORT` (default: `9099`)
   - `SCRAPE_INTERVAL` seconds (default: `35`; do not go below ~32s as it can impact cloud/app connectivity per upstream notes)
-  - `STALE_AFTER_FAILURES` (default: `3`): consecutive failed scrapes after which instant metrics are reset once
+  - `METRICS_MAX_AGE_SECONDS` (default: max of `150` and `SCRAPE_INTERVAL + 30`): age after which cached measurements are omitted, including when the poller stalls
+  - `STALE_AFTER_FAILURES`: removed; its presence causes a configuration error; migrate to `METRICS_MAX_AGE_SECONDS`
   - `DEBUG` (`true`/`1` enables debug logs)
 
 Metrics are exposed via `prometheus_client.start_http_server(METRICS_PORT)`.

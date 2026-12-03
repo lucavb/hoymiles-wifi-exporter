@@ -15,7 +15,16 @@ def setup_logging() -> logging.Logger:
 
 METRICS_PORT = int(os.environ.get("METRICS_PORT", "9099"))
 SCRAPE_INTERVAL = int(os.environ.get("SCRAPE_INTERVAL", "35"))
-STALE_AFTER_FAILURES = int(os.environ.get("STALE_AFTER_FAILURES", "3"))
+if "STALE_AFTER_FAILURES" in os.environ:
+    raise ValueError(
+        "STALE_AFTER_FAILURES is no longer supported; remove it and configure "
+        "METRICS_MAX_AGE_SECONDS instead"
+    )
+METRICS_MAX_AGE_SECONDS = float(
+    os.environ.get("METRICS_MAX_AGE_SECONDS", str(max(150, SCRAPE_INTERVAL + 30)))
+)
+if not 0 < METRICS_MAX_AGE_SECONDS < float("inf"):
+    raise ValueError("METRICS_MAX_AGE_SECONDS must be finite and positive")
 
 
 def get_dtu_host() -> str | None:
