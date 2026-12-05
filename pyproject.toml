@@ -10,8 +10,8 @@ readme = "README.md"
 requires-python = ">=3.15.0"
 dependencies = [
     "hoymiles-wifi>=0.7.4",
-    "opentelemetry-exporter-otlp-proto-http>=1.45.3",
-    "opentelemetry-sdk>=1.45.3",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.1",
+    "opentelemetry-sdk>=1.46.1",
     "prometheus-client>=0.26.0",
 ]
 
